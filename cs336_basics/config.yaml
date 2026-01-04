@@ -1,0 +1,28 @@
+epochs: 10
+iterations_per_epoch: 1000
+device: "cpu"
+dtype: "float32"
+schedular:
+  warmup_iters: 2
+  cosine_cycle_iters: 5
+  max_learning_rate: 1.0e-4  # 保留较小值（1e-4），因为后出现的会覆盖前一个
+  min_learning_rate: 1.0e-7  # 保留较小值（1e-4），因为后出现的会覆盖前一个
+optimizer:
+  betas:
+    - 0.9
+    - 0.98
+  eps: 1.0e-9
+  lr: 0.001
+  weight_decay: 1.0e-4
+model:
+  vocab_size: 1000
+  context_length: 1000
+  d_model: 8
+  num_layers: 2
+  num_heads: 2
+  d_ff: 32
+  theta: 10000
+dataloader:
+  batch_size: 2
+  context_length: 1000
+  num_workers: 4

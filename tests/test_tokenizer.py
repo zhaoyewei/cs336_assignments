@@ -81,6 +81,7 @@ def test_roundtrip_empty():
     )
     test_string = ""
     encoded_ids = tokenizer.encode(test_string)
+    print(encoded_ids)
     decoded_string = tokenizer.decode(encoded_ids)
     assert test_string == decoded_string
 
@@ -181,7 +182,7 @@ def test_ascii_string_matches_tiktoken():
 
     reference_ids = reference_tokenizer.encode(test_string)
     ids = tokenizer.encode(test_string)
-    # assert ids == reference_ids
+    assert ids == reference_ids
 
     tokenized_string = [tokenizer.decode([x]) for x in ids]
     assert tokenized_string == ["Hello", ",", " how", " are", " you", "?"]
