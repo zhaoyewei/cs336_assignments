@@ -3,6 +3,9 @@ from __future__ import annotations
 from typing import Type
 
 import torch
+from torch.nn.parallel import DistributedDataParallel
+import torch.distributed as dist
+from typing import List
 
 
 
@@ -16,8 +19,8 @@ def get_flashattention_autograd_function_pytorch() -> Type:
         A class object (not an instance of the class)
     """
     # For example: return MyFlashAttnAutogradFunctionClass
-    raise NotImplementedError
-
+    from cs336_basics.flash_attention_2forward import FlashAttenion2
+    return FlashAttenion2
 
 def get_flashattention_autograd_function_triton() -> Type:
     """
@@ -32,7 +35,45 @@ def get_flashattention_autograd_function_triton() -> Type:
         A class object (not an instance of the class)
     """
     # For example: return MyTritonFlashAttentionAutogradFunctionClass
-    raise NotImplementedError
+    from cs336_basics.flash_attention_2forward import FlashAttenion2_triton
+    return FlashAttenion2_triton
+
+class DDPManual(torch.nn.Module):
+    def __init__(self,module:torch.nn.Module):
+        self.module = module
+        self.parameters_to_syn = [p for p in module.parameters() if p.requires_grad]
+        self.handles:List[dist.Work] = []
+        self._broadcast_module_weights()
+    
+    def _broadcast_module_weights(self):
+        for p in self.parameters_to_syn:
+            dist.broadcast(p,src=0)
+    
+    def _get_grad_hook(self,param):
+        def grad_hook(grad):
+            handle = dist.all_reduce(grad.data,op=dist.ReduceOp.SUM,async_op=True)
+            self.handles.append(handle)
+            return grad
+        return grad_hook
+    
+    def forward(self,*args,**kwargs):
+        self.handers.clear()
+        for param in self.parameters_to_syn:
+            if param.grad is None:
+                param.grad.zero_()
+            param.register_hook(self._get_backward_hooks(param))
+        
+        return self.module(*args,**kwargs)
+    
+    def synchorize(self):
+        for handle in self.handles:
+            handle.wait()
+        world_size = dist.get_world_size()
+        if world_size>1:
+            with torch.no_grad():
+                for param in self.parameters_to_syn:
+                    if param.grad is not None:
+                        param.grad.data.div_(world_size)
 
 
 def get_ddp_individual_parameters(module: torch.nn.Module) -> torch.nn.Module:
@@ -53,7 +94,7 @@ def get_ddp_individual_parameters(module: torch.nn.Module) -> torch.nn.Module:
         Instance of a DDP class.
     """
     # For example: return DDPIndividualParameters(module)
-    raise NotImplementedError
+    return DDPManual(module)
 
 
 def ddp_individual_parameters_on_after_backward(ddp_model: torch.nn.Module, optimizer: torch.optim.Optimizer):
@@ -68,7 +109,14 @@ def ddp_individual_parameters_on_after_backward(ddp_model: torch.nn.Module, opti
             Optimizer being used with the DDP-wrapped model.
     """
     # For example: ddp_model.finish_gradient_synchronization()
-    raise NotImplementedError
+    world_size = dist.get_world_size()
+    for group in optimizer.param_groups():
+        for p in group["params"]:
+            if p.grad is None:
+                continue
+            dist.all_reduce(p.grad.data,op=dist.ReduceOp.SUM,async_op=True)
+            p.grad.data.div_(world_size)
+        
 
 
 def get_ddp_bucketed(module: torch.nn.Module, bucket_size_mb: float) -> torch.nn.Module:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable
+from typing import Optional
 
 import torch
 
@@ -83,4 +84,50 @@ class AdamW(torch.optim.Optimizer):
                 state["v"] = v_t
                 state["t"] = t + 1
 
+        return loss
+
+class MyAdamW(torch.optim.Optimizer):
+    def __init__(self, params, beta1=0.9, beta2=0.999,learning_rate=1e3,eps=1e-8,weight_decay=0.01):
+        defaults = dict(lr=learning_rate,betas=(beta1,beta2),eps=eps,weight_decay=weight_decay)
+        super().__init__(params, defaults)
+    
+    def step(self, closure:Optional[Callable]=None):
+        loss = None if closure is None else closure()
+        for group in self.param_groups:
+            for p in group["param"]:
+                if p.grad is None:
+                    continue
+                state = self.state[p]
+                alpha = group["lr"]
+                t = state.get("t",1)
+                beta1,beta2 = group["betas"]
+                grad = p.grad.data
+                m = state.get("m",torch.zeros_like(grad))
+                v = state.get("v",torch.zeros_like(grad))
+                m = beta1 * m + (1 - beta1) * grad
+                v = beta2 * v + (1 - beta2) * grad * grad
+                alpha_t = alpha * torch.sqrt(1 - beta2**t) / (1 - beta1**t)
+                p.data -= alpha_t * m / (torch.sqrt(v) + group["eps"])
+                p.data -= alpha * group["weight_decay"] * p.data
+                state["t"] = t + 1
+                state["m"] = m
+                state["v"] = v
+        return loss
+
+class SGD(torch.optim.Optimizer):
+    def __init__(self, params, lr=1e-3):
+        defaults = dict(lr=lr)
+        super().__init__(params, defaults)
+    def step(self, closure:Optional[Callable]=None):
+        loss = None if closure is None else closure()
+        for group in self.param_groups:
+            lr = group['lr']
+            for p in group["param"]:
+                if p.grad is None:
+                    continue
+                state = self.state[p]
+                t = state.get("t",0)
+                grad = p.grad.data
+                p.data -= lr * grad / math.sqrt(t+1)
+                self.state["t"] = t + 1
         return loss

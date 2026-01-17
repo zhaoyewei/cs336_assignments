@@ -11,6 +11,7 @@ import einx
 import torch
 import torch.nn as nn
 from torch import Tensor
+import torch.cuda.nvtx as nvtx
 from jaxtyping import Float, Bool, Int
 
 
@@ -134,6 +135,7 @@ class RotaryEmbedding(nn.Module):
     def forward(self, x: Float[Tensor, " ... seq d"], pos_ids: Int[Tensor, " ... seq"]) -> Float[Tensor, " ... seq d"]:
         x1, x2 = rearrange(x, '... (half_d xy) -> xy ... half_d', xy=2)
 
+        # x1: x[...,0::2], x2: x[...,1::2]
         # Standard
         # cos, sin = self._freq_cis_cache[:, pos_ids, :]
 
@@ -397,6 +399,44 @@ class SwiGLU(nn.Module):
         return self.w2(silu(self.w1(x)) * self.w3(x))
 
 
+@nvtx.range("scaled dot product attention")
+def annotated_scaled_dot_product_attention(
+    Q: Float[Tensor, " ... queries d_k"],
+    K: Float[Tensor, " ... keys    d_k"],
+    V: Float[Tensor, " ... keys    d_v"],
+    mask: Bool[Tensor, " ... queries keys"] | None = None,
+) -> Float[Tensor, " ... queries d_v"]:
+    """Scaled dot-product attention.
+
+    This function implements Eq. 1 of the Transformer paper.
+
+    Args:
+        Q: Tensor of queries, may have any number of leading dimensions.
+        K: Tensor of keys, sharing leading dimensions with Q.
+        V: Tensor of values, sharding leading dimensions with Q and K.
+        mask: An (optional) mask of shape (..., seq_len, seq_len).
+            Attention scores for positions with a mask value of `False` should
+            be masked out, i.e., not affect the softmaxed attention probabilities.
+
+    Returns:
+        torch.FloatTensor of shape (..., seq_len, value_dimension)
+        with the output of running your scaled dot product attention
+        implementation with the provided key, query, and value tensors.
+    """
+
+    with nvtx.range("calc qk"):
+        d_k = K.shape[-1]
+        attention_scores = einsum(Q, K, "... query d_k, ... key d_k -> ... query key") / math.sqrt(d_k)
+
+    if mask is not None:
+        attention_scores = torch.where(mask, attention_scores, float("-inf"))
+
+    with nvtx.range("calc softmax"):
+        attention_weights = softmax(attention_scores, dim=-1)  # Softmax over the key dimension
+
+    with nvtx.range("apply attention "):
+        return einsum(attention_weights, V, "... query key, ... key d_v ->  ... query d_v")
+
 def scaled_dot_product_attention(
     Q: Float[Tensor, " ... queries d_k"],
     K: Float[Tensor, " ... keys    d_k"],
@@ -525,3 +565,23 @@ class CausalMultiHeadSelfAttention(nn.Module):
 
 def silu(x: torch.Tensor):
     return x * torch.sigmoid(x)
+
+
+class RoPE(nn.Module):
+    def __init__(self, theta:float, d_k: int, max_seq_len: int, device=None):
+        inv_freq = 1 / (theta ** torch.arange(0,d_k,2) / d_k)
+        m = torch.arange(max_seq_len).unsqueeze(1)
+        theta_i_k = m * inv_freq
+        # seq_len,d_k//2
+        self.register_buffer("cos_cached",theta_i_k.cos())
+        self.register_buffer("sin_cached",theta_i_k.sin())
+
+    def forward(self, x: torch.Tensor, token_positions: torch.Tensor):
+        #x:B,seq_len,d_k
+        cos = self.cos_cached[token_positions]
+        sin = self.sin_cached[token_positions]
+        x_rot = x.clone()
+        x_rot[..., 0::2] = x[..., 0::2] * cos - x[..., 1::2] * sin
+        x_rot[..., 1::2] = x[..., 0::2] * sin + x[..., 1::2] * cos
+        return x_rot
+       

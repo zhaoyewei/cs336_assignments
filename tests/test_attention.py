@@ -61,13 +61,13 @@ def test_flash_forward_pass_pytorch():
     _test_flash_forward_pass(get_flashattention_autograd_function_pytorch().apply)
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(),
-    reason="A GPU must be available to run Triton kernels",
-)
+# @pytest.mark.skipif(
+#     not torch.cuda.is_available(),
+#     reason="A GPU must be available to run Triton kernels",
+# )
 @pytest.mark.parametrize("is_causal", [False, True])
 def test_flash_forward_pass_triton(is_causal):
-    _test_flash_forward_pass(get_flashattention_autograd_function_triton().apply, device="cuda", is_causal=is_causal)
+    _test_flash_forward_pass(get_flashattention_autograd_function_triton().apply, device="cpu", is_causal=is_causal)
 
 
 
