@@ -19,7 +19,7 @@ def get_flashattention_autograd_function_pytorch() -> Type:
         A class object (not an instance of the class)
     """
     # For example: return MyFlashAttnAutogradFunctionClass
-    from cs336_basics.flash_attention_2forward import FlashAttenion2
+    from cs336_basics.flash_attention_2 import FlashAttenion2
     return FlashAttenion2
 
 def get_flashattention_autograd_function_triton() -> Type:
@@ -35,7 +35,7 @@ def get_flashattention_autograd_function_triton() -> Type:
         A class object (not an instance of the class)
     """
     # For example: return MyTritonFlashAttentionAutogradFunctionClass
-    from cs336_basics.flash_attention_2forward import FlashAttenion2_triton
+    from cs336_basics.flash_attention_2 import FlashAttenion2_triton
     return FlashAttenion2_triton
 
 class DDPManual(torch.nn.Module):

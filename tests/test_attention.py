@@ -88,15 +88,15 @@ def test_flash_backward_pytorch():
     torch.testing.assert_close(dv_expected, v.grad, rtol=1e-2, atol=1e-2)
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(),
-    reason="A GPU must be available to run Triton kernels",
-)
+# @pytest.mark.skipif(
+#     not torch.cuda.is_available(),
+#     reason="A GPU must be available to run Triton kernels",
+# )
 @pytest.mark.parametrize("is_causal", [False, True])
 def test_flash_backward_triton(is_causal):
-    dq_expected, dk_expected, dv_expected = flash_backward_results(lambda *args: _attention_and_lse(*args)[0], is_causal, device='cuda')
+    dq_expected, dk_expected, dv_expected = flash_backward_results(lambda *args: _attention_and_lse(*args)[0], is_causal, device='cpu')
 
-    q, k, v, do = _make_attn_inputs(device='cuda')
+    q, k, v, do = _make_attn_inputs(device='cpu')
     get_flashattention_autograd_function_triton().apply(q, k, v, is_causal).backward(do)
 
     torch.testing.assert_close(dq_expected, q.grad, rtol=1e-2, atol=1e-2)
