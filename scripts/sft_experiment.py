@@ -10,8 +10,8 @@ from torch.optim import AdamW
 from transformers import AutoTokenizer, AutoModelForCausalLM
 from tqdm import tqdm
 from tests.adapters import tokenize_prompt_and_output,run_sft_microbatch_train_step,load_format_prompt_str
-device="cpu"
-model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-Math-1.5B",attn_implementation="eager",device_map="cpu",torch_dtype="auto")
+device="cuda"
+model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-Math-1.5B",attn_implementation="eager",device_map=device,torch_dtype=torch.bfloat16)
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-Math-1.5B")
 format_prompt_str = load_format_prompt_str()
 
@@ -29,15 +29,16 @@ class Dataset(Dataset):
 def collate_fn(batch):
     prompt_strs,response_strs = [],[]
     for q,a in batch:
-        prompt_strs.append(format_prompt_str.format("question",q))
+        prompt_strs.append(format_prompt_str.format(question=q))
         response_strs.append(a)
     output = tokenize_prompt_and_output(prompt_strs,response_strs,tokenizer)
+    for k in output:
+        output[k] = output[k][:,:256]
     return output
 
 optimizer = AdamW([{"params":model.parameters(),"lr":1e-4}])
 dataset = Dataset()
 train_loader = DataLoader(dataset,batch_size=4,collate_fn=collate_fn)
-# model.to(device)
 loader = iter(train_loader)
 for iteration in tqdm(range(1,101)):
     try:
@@ -52,7 +53,6 @@ for iteration in tqdm(range(1,101)):
     log_probs = F.log_softmax(logits,dim=-1)
     log_probs = torch.gather(log_probs,dim=-1,index=labels.unsqueeze(-1)).squeeze(-1).to(torch.float32)
     loss,_=run_sft_microbatch_train_step(log_probs,response_mask,5,1)
-    print(tokenizer.batch_decode(labels,skip_special_tokens=True))
     if iteration % 5 == 0:
         print(f"iteration:{iteration}, loss:{loss.item()}")
         optimizer.step()

@@ -10,14 +10,14 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset,DataLoader
 from torch.optim import AdamW
 import transformers
-from transformers import AutoTokenizer, AutoModelForCausalLM, PreTrainedModel, StoppingCriteria, StoppingCriteriaList
+from transformers import AutoTokenizer, AutoModelForCausalLM, PreTrainedModel, StoppingCriteria, StoppingCriteriaList, StopStringCriteria
 # from vllm import LLM, SamplingParams
 from tqdm import tqdm
 from typing import Callable, List
 from tests.adapters import tokenize_prompt_and_output,run_sft_microbatch_train_step,load_format_prompt_str
 from cs336_alignment.drgrpo_grader import r1_zero_reward_fn
-device="cpu"
-model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-Math-1.5B",attn_implementation="eager",device_map="cpu",torch_dtype="auto")
+device="cuda"
+model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-Math-1.5B",device_map=device,torch_dtype="auto",trust_remote_code=True,)
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-Math-1.5B")
 format_prompt_str = load_format_prompt_str()
 
@@ -40,16 +40,20 @@ def evaluate_vllm(
     eval_sampling_params:dict,
 ) -> None:
     prompt_ids = tokenizer(prompts,padding=True,return_tensors="pt")["input_ids"]
-    outputs = llm_model.generate(prompt_ids,**eval_sampling_params)
-    print(outputs)
-    output_strs = tokenizer.batch_decode(outputs)
+    output_strs = []
+    for _prompt_id in tqdm(range(0,len(prompt_ids),256)):
+        _prompt_ids = prompt_ids[_prompt_id:_prompt_id+256].to(device)
+        outputs = llm_model.generate(_prompt_ids,**eval_sampling_params)
+        outputs = outputs.to("cpu")
+        output_str = tokenizer.batch_decode(outputs[:,prompt_ids.shape[1]:],skip_special_tokens=True)
+        output_strs.extend(output_str)
     rewards = {}
     for prompt_str,output_str,ground_truth in zip(prompts,output_strs,ground_truths):
         reward = reward_fn(output_str,ground_truth)
         for reward_type in reward:
             if reward_type not in rewards:
                 rewards[reward_type] = 0
-        rewards[reward_type] += reward[reward_type]
+            rewards[reward_type] += reward[reward_type]
         print("="*10)
         print(f"Prompt:{prompt_str}")
         print(f"Response:{output_str}")
@@ -58,11 +62,14 @@ def evaluate_vllm(
     rewards["total"] = len(output_strs)
     return rewards
 
+stop_strings = ["</answer>"]
+# stop_token = "</answer>"
+# stop_token_id = tokenizer.encode(stop_token, add_special_tokens=False)[-1]  # 取最后一个 token ID
+stop_criteria = StopStringCriteria(tokenizer=tokenizer, stop_strings=stop_strings)
+stopping_criteria_list = StoppingCriteriaList([stop_criteria])
+sampling_params = {"temperature":1.0, "top_p":1.0, "max_new_tokens":1024,"eos_token_id":tokenizer.eos_token_id,
+"pad_token_id":tokenizer.pad_token_id,"stopping_criteria":stopping_criteria_list}
 # sampling_params = SamplingParams(temperature=1.0, top_p=1.0, max_tokens=1024)
-# sampling_params = {"temperature":1.0, "top_p":1.0, "max_tokens":1024,"stop":["</answer>"]}
-stop_token = "</answer>"
-stop_token_id = tokenizer.encode(stop_token, add_special_tokens=False)[-1]  # 取最后一个 token ID
-sampling_params = {"temperature":1.0, "top_p":1.0, "max_new_tokens":1024,"eos_token_id":tokenizer.eos_token_id,"pad_token_id":tokenizer.pad_token_id}
 # sampling_params.stop = ["</answer>"] 
 # sampling_params.include_stop_str_in_output = True
 
@@ -72,7 +79,9 @@ with open(data_path,"r") as f:
     for data in f.readlines():
         data = json.loads(data)
         q,a = data["question"],data["answer"]
-        prompt_strs.append(q)
-        ground_truths.append(q)
+        prompt_strs.append(format_prompt_str.format(question=q))
+        ground_truths.append(a)
+prompt_strs = prompt_strs[:256]
+ground_truths = ground_truths[:256]
 rewards = evaluate_vllm(model,tokenizer,reward_fn=r1_zero_reward_fn,prompts=prompt_strs,ground_truths=ground_truths,eval_sampling_params=sampling_params)
 print(rewards)
