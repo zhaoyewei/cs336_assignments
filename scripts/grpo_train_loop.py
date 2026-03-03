@@ -80,10 +80,15 @@ micro_train_batch_size = train_batch_size // gradient_accumulation_steps
 n_microbatches_per_rollout_batch = rollout_batch_size // micro_train_batch_size
 
 dataset = Dataset()
-train_loader = iter(DataLoader(dataset,batch_size=n_prompts_per_rollout_batch,collate_fn=collate_fn))
+dataloader = DataLoader(dataset,batch_size=n_prompts_per_rollout_batch,collate_fn=collate_fn)
+train_loader = iter(dataloader)
 
 for _grpo_step in range(n_grpo_steps):
-    train_batch = next(train_loader)
+    try:
+        train_batch = next(train_loader)
+    except StopIteration:
+        train_loader = iter(dataloader)
+        train_batch = next(train_loader)
     input_ids:torch.Tensor = train_batch["input_ids"].to(device)
     label_ids:torch.Tensor = train_batch["label_ids"].to(device)
     input_strs:list[str] = train_batch["input_strs"]

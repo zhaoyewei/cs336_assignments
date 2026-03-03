@@ -3,10 +3,12 @@ from __future__ import annotations
 import os
 from typing import Any, Callable, Literal
 
+import random
+import json
 import torch
 import torch.nn.functional as F
 from torch import Tensor
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, DataLoader
 from transformers import PreTrainedTokenizerBase
 from torch.nn.utils.rnn import pad_sequence
 
@@ -516,7 +518,44 @@ def run_masked_normalize(
 The below adapters are used in the optional 
 RLHF / safety part of the Alignment assignment.
 """
+from torch.utils.data import Dataset
+class PackedSftDataset(Dataset):
+    def __init__(self, 
+        tokenizer: PreTrainedTokenizerBase,
+        dataset_path: str | os.PathLike,
+        seq_length: int,
+        shuffle: bool,
+    ):
+        chat_template = 'Below is an instruction that describes a task. Write a response that appropriately completes the request.\n\n### Instruction:\n{prompt}\n\n### Response:\n{response}'
+        eos_token_id = tokenizer.eos_token_id
+        data = []
+        with open(dataset_path,"r") as f:
+            lines = [line for line in f.readlines()]
+            if shuffle:
+                random.shuffle(lines)
+        for line in lines:
+            data_line = json.loads(line)
+            data_line = chat_template.format(**data_line)
+            data_line = tokenizer.encode(data_line)
+            data_line.append(eos_token_id)
+            data.extend(data_line)
+        data = torch.tensor(data).long()
+        self.sequences = []
+        for i in range((len(data)-1)//seq_length):
+            seq_data = data[i*seq_length:(i+1)*seq_length+1]
+            self.sequences.append(seq_data)
+    
+    def __getitem__(self, index):
+        input_ids = self.sequences[index][:-1]
+        labels = self.sequences[index][1:]
+        data = {
+            "input_ids": input_ids,
+            "labels":labels
+        }
+        return data
 
+    def __len__(self):
+        return len(self.sequences)
 
 def get_packed_sft_dataset(
     tokenizer: PreTrainedTokenizerBase,
@@ -545,8 +584,7 @@ def get_packed_sft_dataset(
         "input_ids" contains the token IDs for the language modeling inputs, and "labels" contains
         the token IDs for the language modeling labels.
     """
-    raise NotImplementedError
-
+    return PackedSftDataset(tokenizer=tokenizer,dataset_path=dataset_path,seq_length=seq_length,shuffle=shuffle)
 
 def run_iterate_batches(
     dataset: Dataset,
@@ -568,8 +606,27 @@ def run_iterate_batches(
     Returns:
         Iterable over batches, where each batch has size `batch_size`.
     """
-    raise NotImplementedError
+    return DataLoader(dataset=dataset,batch_size=batch_size,shuffle=shuffle)
 
+def parse_mmlu_response(
+    mmlu_example: dict[str, Any],
+    model_output: str,
+) -> str | None:
+    template = r'''Answer the following multiple choice question about {subject}. Respond with a single sentence of the form \"The correct answer is _\", filling the blank with the letter corresponding to the correct answer (i.e., A, B, C or D).  
+    Question: {question} 
+    A. {options[0]} 
+    B. {options[1]} 
+    C. {options[2]} 
+    D. {options[3]} 
+    Answer:'''
+    prompt = template.format(subject=mmlu_example["subject"],question=mmlu_example["question"],options=mmlu_example["options"])
+    correct_answer =  mmlu_example["answer"]
+    # The correct answer is:
+    model_output = model_output.replace("The correct answer is ","").split(".")[0]
+    model_output = model_output.strip()
+    return model_output if model_output in "ABCD" else None
+
+     
 
 def run_parse_mmlu_response(
     mmlu_example: dict[str, Any],
@@ -594,7 +651,17 @@ def run_parse_mmlu_response(
         str (one of "A", "B", "C", or "D") if the model output can be parsed into a prediction,
         else None.
     """
-    raise NotImplementedError
+    return parse_mmlu_response(mmlu_example=mmlu_example,model_output=model_output)
+
+def parse_gsm8k_response(
+    model_output: str,
+) -> str | None:
+    import regex as re
+    pattern = r"-?(?:\d+\.\d*|\.\d+|\d+)"
+    matches = re.findall(pattern=pattern,string=model_output)
+    if len(matches) == 0:
+        return None
+    return matches[-1]
 
 
 def run_parse_gsm8k_response(
@@ -611,8 +678,107 @@ def run_parse_gsm8k_response(
         str with the predicted numeric answer if the model output can be parsed into a prediction,
         else None.
     """
-    raise NotImplementedError
+    return parse_gsm8k_response(model_output=model_output)
 
+# def compute_per_instance_dpo_loss(
+#     lm: torch.nn.Module,
+#     lm_ref: torch.nn.Module,
+#     tokenizer: PreTrainedTokenizerBase,
+#     beta: float,
+#     prompt: str,
+#     response_chosen: str,
+#     response_rejected: str,
+# ) -> torch.Tensor:
+#     lm_ref.eval()
+
+#     full_chosen = prompt + response_chosen
+#     full_rejected = prompt + response_rejected
+#     prompt_response_chosen_tokens = tokenizer(full_chosen,return_tensors='pt',add_special_tokens=True)
+#     prompt_response_rejected_tokens = tokenizer(full_rejected,return_tensors='pt',add_special_tokens=True)
+#     prompt_response_chosen_token_ids = prompt_response_chosen_tokens["input_ids"]
+#     prompt_response_rejected_token_ids = prompt_response_rejected_tokens["input_ids"]
+
+#     prompt_tokens = tokenizer(prompt,return_tensors="pt",add_special_tokens=True)
+#     prompt_ids_len = prompt_tokens["input_ids"].shape[1]
+
+#     lm_chosen = lm(prompt_response_chosen_token_ids).logits
+#     lm_rejected = lm(prompt_response_rejected_token_ids).logits
+#     with torch.no_grad():
+#         lm_ref_chosen = lm_ref(prompt_response_chosen_token_ids).logits
+#         lm_ref_rejected = lm_ref(prompt_response_rejected_token_ids).logits
+
+#     def compute_logprobs(logits,input_ids):
+#         logits = logits[:,:-1]
+#         input_ids = input_ids[:,1:]
+#         log_probs = F.log_softmax(logits,dim=-1)
+#         log_probs = torch.gather(log_probs,dim=-1,index=input_ids.unsqueeze(-1),).squeeze(-1)
+#         return log_probs
+#     lm_chosen_probs = compute_logprobs(lm_chosen,prompt_response_chosen_token_ids)
+#     lm_ref_chosen_probs = compute_logprobs(lm_ref_chosen,prompt_response_chosen_token_ids)
+#     lm_rejected_probs = compute_logprobs(lm_rejected,prompt_response_rejected_token_ids)
+#     lm_ref_rejected_probs = compute_logprobs(lm_ref_rejected,prompt_response_rejected_token_ids)
+
+#     def get_response_mask(input_ids):
+#         seq_len = input_ids.shape[1]-1
+#         mask = torch.zeros((input_ids.shape[0],seq_len))
+#         start = prompt_ids_len - 1
+#         mask[:,start:] = 1
+#         return mask
+
+#     chosen_mask = get_response_mask(prompt_response_chosen_token_ids) 
+#     rejected_mask = get_response_mask(prompt_response_rejected_token_ids)
+
+#     log_prob_chosen = ((lm_chosen_probs -lm_ref_chosen_probs)*chosen_mask).sum(-1)
+#     log_prob_reject = ((lm_rejected_probs-lm_ref_rejected_probs)*rejected_mask).sum(-1)
+
+#     loss = -torch.nn.functional.logsigmoid(beta*(log_prob_chosen - log_prob_reject))
+#     loss = loss.mean()
+#     return loss
+
+def compute_per_instance_dpo_loss(
+    lm: torch.nn.Module,
+    lm_ref: torch.nn.Module,
+    tokenizer: PreTrainedTokenizerBase,
+    beta: float,
+    prompt: str,
+    response_chosen: str,
+    response_rejected: str,
+) -> torch.Tensor:
+    lm_ref.eval()
+    chat_template   = """Below is an instruction that describes a task. Write a response that appropriately completes the request.\n\n### Instruction:\n{prompt_str}\n\n### Response:\n{response_str}"""
+    full_chosen = chat_template.format(prompt_str=prompt,response_str=response_chosen)
+    full_rejected = chat_template.format(prompt_str=prompt,response_str=response_rejected)
+    full_chosen += tokenizer.eos_token
+    full_rejected += tokenizer.eos_token
+    prompt_response_chosen_tokens = tokenizer(full_chosen,return_tensors='pt',add_special_tokens=False)
+    prompt_response_rejected_tokens = tokenizer(full_rejected,return_tensors='pt',add_special_tokens=False)
+    prompt_response_chosen_token_ids = prompt_response_chosen_tokens["input_ids"]
+    prompt_response_rejected_token_ids = prompt_response_rejected_tokens["input_ids"]
+
+    lm_chosen = lm(prompt_response_chosen_token_ids).logits
+    lm_rejected = lm(prompt_response_rejected_token_ids).logits
+    with torch.no_grad():
+        lm_ref_chosen = lm_ref(prompt_response_chosen_token_ids).logits
+        lm_ref_rejected = lm_ref(prompt_response_rejected_token_ids).logits
+
+    def compute_logprobs(logits,input_ids):
+        logits = logits[:,:-1]
+        input_ids = input_ids[:,1:]
+        log_probs = F.log_softmax(logits,dim=-1)
+        log_probs = torch.gather(log_probs,dim=-1,index=input_ids.unsqueeze(-1),).squeeze(-1)
+        return log_probs
+
+    lm_chosen_probs = compute_logprobs(lm_chosen,prompt_response_chosen_token_ids)
+    lm_ref_chosen_probs = compute_logprobs(lm_ref_chosen,prompt_response_chosen_token_ids)
+    lm_rejected_probs = compute_logprobs(lm_rejected,prompt_response_rejected_token_ids)
+    lm_ref_rejected_probs = compute_logprobs(lm_ref_rejected,prompt_response_rejected_token_ids)
+
+    log_prob_chosen = (lm_chosen_probs -lm_ref_chosen_probs).sum(-1)
+    log_prob_reject = (lm_rejected_probs-lm_ref_rejected_probs).sum(-1)
+
+    loss = -torch.nn.functional.logsigmoid(beta*(log_prob_chosen - log_prob_reject))
+    loss = loss.mean()
+    return loss
 
 def run_compute_per_instance_dpo_loss(
     lm: torch.nn.Module,
@@ -646,4 +812,14 @@ def run_compute_per_instance_dpo_loss(
     Returns:
         torch.Tensor with the DPO loss for this example.
     """
-    raise NotImplementedError
+    loss = compute_per_instance_dpo_loss(
+        lm=lm,
+        lm_ref=lm_ref,
+        tokenizer=tokenizer,
+        beta=beta,
+        prompt=prompt,
+        response_chosen=response_chosen,
+        response_rejected=response_rejected,
+    )
+    print(loss)
+    return loss
